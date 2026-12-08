@@ -2,8 +2,8 @@
 // Owns the WebGL renderer, scene, lights, layers, post-processing, graphics tiers and the frame loop.
 import {
   ConeGeometry, DoubleSide, MeshBasicMaterial, RingGeometry,
-  Color, DirectionalLight, Frustum, Group, HemisphereLight, Matrix4, Mesh, NoToneMapping, PCFShadowMap, Scene, Sphere, SRGBColorSpace, Vector3,
-  WebGLRenderer, type BufferGeometry, type IUniform, type ShaderMaterial,
+  Color, DirectionalLight, Frustum, Group, HemisphereLight, Matrix4, Mesh, NeutralToneMapping, NoToneMapping, PCFShadowMap, Scene, Sphere, SRGBColorSpace, Vector3,
+  WebGLRenderer, type BufferGeometry, type Camera, type IUniform, type ShaderMaterial,
 } from 'three';
 import { BUILDINGS, footprintFor } from '../sim/buildings';
 import { meanHealth } from '../sim/metrics';
@@ -23,7 +23,6 @@ import { townFocus } from '../sim/roads';
 import { seaRiseM } from '../sim/mechanics';
 import { MatLib, type SharedUniforms } from './materials';
 import { LOOK } from './palette';
-import { buildPipeline, type Pipeline } from './post';
 import { AutoTier, loadPref, savePref, softwareRenderer, START_TIER, TIERS, type GraphicsPref, type OutlineMode, type Tier } from './quality';
 import { dirtArmGeo, dirtHubGeo, railArmGeo, railHubGeo, roadArmGeo, roadHubGeo } from './roadgeo';
 import { Smoke } from './smoke';
@@ -33,6 +32,32 @@ import { TileData } from './tiledata';
 import { Vegetation } from './vegetation';
 import { makeSky, makeWater, makeWaterSideMat, skyUniforms, waterUniforms } from './water';
 import { T } from './geo';
+
+export interface GradeState {
+  smog: number;
+  clean: number;
+}
+
+export interface Pipeline {
+  /** Null on tiers that render straight to the canvas (Very low, or while the post-processing chunk loads). */
+  composer: unknown | null;
+  render(dt: number): void;
+  grade: GradeState;
+  dof?: { target: Vector3 | null };
+  dispose(): void;
+  setSize(w: number, h: number): void;
+}
+
+function buildDirectPipeline(renderer: WebGLRenderer, scene: Scene, camera: Camera): Pipeline {
+  renderer.toneMapping = NeutralToneMapping;
+  return {
+    composer: null,
+    grade: { smog: 0, clean: 0 },
+    render: () => renderer.render(scene, camera),
+    dispose: () => undefined,
+    setSize: () => undefined,
+  };
+}
 
 export interface RenderStats {
   fps: number;
@@ -99,6 +124,9 @@ export class GameRenderer {
   private clouds: ReturnType<typeof makeClouds>;
   private world: World | null = null;
   private pipeline: Pipeline | null = null;
+  private pipelineSeq = 0;
+  private disposed = false;
+  private readonly onResize = (): void => this.resize();
   tier: Tier = START_TIER;
   pref: GraphicsPref;
   private auto: AutoTier;
@@ -178,7 +206,7 @@ export class GameRenderer {
     this.softwareGpu = !/[?&]nosniff\b/.test(location.search) && softwareRenderer(r.getContext());
     this.tier = this.pref.mode === 'manual' ? this.pref.tier : this.softwareGpu ? 0 : START_TIER;
     this.auto = new AutoTier((t) => this.applyTier(t, true), () => this.tier);
-    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('resize', this.onResize);
   }
 
   get rig(): CameraRig | null {
@@ -199,6 +227,7 @@ export class GameRenderer {
       return;
     }
     const prevCam = this.world?.rig;
+    ++this.pipelineSeq;
     this.world?.dispose();
     this.state = s;
     this.levelT = 0;
@@ -361,6 +390,10 @@ export class GameRenderer {
       w.level = this.levelT;
       this.haze = this.hazeT;
       this.clean = this.cleanT;
+      if (this.pipeline) {
+        this.pipeline.grade.smog = this.haze;
+        this.pipeline.grade.clean = this.clean;
+      }
     }
     // wind from Act 2 weather (deterministic per season)
     const a2 = s.a2;
@@ -746,10 +779,51 @@ export class GameRenderer {
 
   private rebuildPipeline(): void {
     const w = this.world;
-    if (!w) return;
+    if (!w || this.disposed) return;
+    const seq = ++this.pipelineSeq;
+    const prevGrade = this.pipeline ? { smog: this.pipeline.grade.smog, clean: this.pipeline.grade.clean } : { smog: this.haze, clean: this.clean };
     this.pipeline?.dispose();
-    this.pipeline = buildPipeline(this.renderer, this.scene, w.rig.camera, this.tier, w.rig.controls.target);
-    this.pipeline.setSize(this.container.clientWidth, this.container.clientHeight);
+    const direct = buildDirectPipeline(this.renderer, this.scene, w.rig.camera);
+    direct.grade.smog = prevGrade.smog;
+    direct.grade.clean = prevGrade.clean;
+    this.pipeline = direct;
+    const tier = this.tier;
+    if (TIERS[tier]!.direct) return;
+    void import('./post')
+      .then(({ buildPipeline }) => {
+        if (this.disposed || seq !== this.pipelineSeq || this.world !== w) return null;
+        return buildPipeline(this.renderer, this.scene, w.rig.camera, tier, w.rig.controls.target);
+      })
+      .then((next) => {
+        if (!next) return;
+        if (this.disposed || seq !== this.pipelineSeq || this.world !== w) {
+          next.dispose();
+          this.renderer.toneMapping = this.pipeline?.composer ? NoToneMapping : NeutralToneMapping;
+          return;
+        }
+        const curGrade = this.pipeline?.grade;
+        next.grade.smog = curGrade ? curGrade.smog : this.haze;
+        next.grade.clean = curGrade ? curGrade.clean : this.clean;
+        this.pipeline?.dispose();
+        this.pipeline = next;
+        this.renderer.toneMapping = next.composer ? NoToneMapping : NeutralToneMapping;
+        next.setSize(Math.max(1, this.container.clientWidth), Math.max(1, this.container.clientHeight));
+      })
+      .catch((err) => {
+        console.warn('Post-processing chunk failed to load; continuing with direct rendering.', err);
+      });
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.running = false;
+    ++this.pipelineSeq;
+    window.removeEventListener('resize', this.onResize);
+    this.pipeline?.dispose();
+    this.pipeline = null;
+    this.world?.dispose();
+    this.world = null;
+    this.renderer.dispose();
   }
 
   resize(): void {

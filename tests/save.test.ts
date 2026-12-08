@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  advanceDecade, applyAction, clearSave, cloneState, createGame, deserialize, generateTerrain, getScenario, startAct2, tick, loadFromStorage, SAVE_KEY, SAVE_VERSION,
-  saveToStorage, serialize,
+  advanceDecade, applyAction, clearSave, cloneState, createGame, deserialize, generateTerrain, getScenario,
+  LAST_SAVE_KEY, lastSavedSummary, listSavedSummaries, loadFromStorage, loadScenarioFromStorage,
+  SAVE_KEY, SAVE_VERSION, saveKeyFor, saveToStorage, serialize, startAct2, tick,
 } from '../src/sim';
 import type { StorageLike } from '../src/sim';
+import { GameController } from '../src/game/controller';
 import { buildN } from './helpers/autoplay';
 
 function memoryStorage(): StorageLike & { data: Map<string, string> } {
@@ -189,5 +191,119 @@ describe('save / load', () => {
     back = tick(back, 1).state;
     expect([back.grid.w, back.grid.h]).toEqual([16, 16]);
     expect(back.year).toBe(sc.act2.startYear + 1);
+  });
+});
+
+describe('per-scenario save slots & controller autosave flush', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('stores each scenario in its own slot while mirroring SAVE_KEY and tracking LAST_SAVE_KEY', () => {
+    const st = memoryStorage();
+    let coal = playedGame();
+    coal = applyAction(coal, { type: 'learn', op: 'reflect', key: 'q1', text: 'Coal reflection' }).state;
+    coal = applyAction(coal, { type: 'learn', op: 'letter', text: 'Dear Sam and Jordan' }).state;
+    expect(saveToStorage(st, coal)).toBe(true);
+    expect(st.getItem(LAST_SAVE_KEY)).toBe('coal-coast');
+    expect(st.data.has(saveKeyFor('coal-coast'))).toBe(true);
+    expect(st.data.has(SAVE_KEY)).toBe(true);
+
+    let river = createGame('river-town');
+    river = advanceDecade(river).state;
+    river = advanceDecade(river).state;
+    expect(saveToStorage(st, river)).toBe(true);
+    expect(st.getItem(LAST_SAVE_KEY)).toBe('river-town');
+
+    // Both scenarios coexist; most recent is river-town, while coal-coast keeps its progress and writing.
+    expect(lastSavedSummary(st)).toEqual({ scenarioId: 'river-town', year: river.year, phase: river.phase });
+    expect(loadFromStorage(st).scenarioId).toBe('river-town');
+    expect(loadFromStorage(st).year).toBe(river.year);
+
+    const summaries = listSavedSummaries(st);
+    expect(Object.keys(summaries).sort()).toEqual(['coal-coast', 'river-town']);
+    expect(summaries['coal-coast']?.year).toBe(coal.year);
+    expect(summaries['river-town']?.year).toBe(river.year);
+
+    const loadedCoal = loadScenarioFromStorage(st, 'coal-coast');
+    expect(loadedCoal).not.toBeNull();
+    expect(loadedCoal?.year).toBe(coal.year);
+    expect(loadedCoal?.learn?.reflections['q1']).toBe('Coal reflection');
+    expect(loadedCoal?.learn?.letter).toBe('Dear Sam and Jordan');
+
+    // Starting river-town over only overwrites river-town, never coal-coast.
+    const freshRiver = createGame('river-town');
+    saveToStorage(st, freshRiver);
+    expect(loadScenarioFromStorage(st, 'river-town')?.year).toBe(freshRiver.year);
+    expect(loadScenarioFromStorage(st, 'coal-coast')?.year).toBe(coal.year);
+  });
+
+  it('migrates legacy single-slot SAVE_KEY saves transparently and supports per-scenario clearSave', () => {
+    const st = memoryStorage();
+    const legacyCoal = playedGame();
+    // Simulate a pre-slot browser that only ever wrote cc.save.v1.
+    st.setItem(SAVE_KEY, serialize(legacyCoal));
+
+    expect(loadScenarioFromStorage(st, 'coal-coast')?.year).toBe(legacyCoal.year);
+    expect(loadScenarioFromStorage(st, 'river-town')).toBeNull();
+    expect(lastSavedSummary(st)?.scenarioId).toBe('coal-coast');
+    expect(listSavedSummaries(st)['coal-coast']?.year).toBe(legacyCoal.year);
+
+    // Add a second scenario save, then clear only river-town: coal-coast remains the active save.
+    saveToStorage(st, legacyCoal);
+    const river = advanceDecade(createGame('river-town')).state;
+    saveToStorage(st, river);
+    expect(lastSavedSummary(st)?.scenarioId).toBe('river-town');
+
+    clearSave(st, 'river-town');
+    expect(loadScenarioFromStorage(st, 'river-town')).toBeNull();
+    expect(loadScenarioFromStorage(st, 'coal-coast')?.year).toBe(legacyCoal.year);
+    expect(lastSavedSummary(st)?.scenarioId).toBe('coal-coast');
+    expect(loadFromStorage(st).scenarioId).toBe('coal-coast');
+
+    // Full clearSave() wipes every slot, LAST_SAVE_KEY, and SAVE_KEY.
+    clearSave(st);
+    expect(lastSavedSummary(st)).toBeNull();
+    expect(listSavedSummaries(st)).toEqual({});
+    expect(st.data.size).toBe(0);
+  });
+
+  it('GameController flushes pending reflection saves immediately and switches scenarios without losing work', () => {
+    vi.useFakeTimers();
+    const st = memoryStorage();
+    vi.stubGlobal('localStorage', st);
+
+    const ctrl = new GameController(createGame('coal-coast'));
+    ctrl.newGame('coal-coast');
+    ctrl.nextDecade();
+    const coalYear = ctrl.state.year;
+
+    // Dispatching a reflection schedules a 1500ms debounced save; flushSave() persists immediately.
+    ctrl.dispatch({ type: 'learn', op: 'reflect', key: 'prompt-1', text: 'Immediate student reflection' });
+    ctrl.dispatch({ type: 'learn', op: 'letter', text: 'Immediate letter text' });
+    expect(loadScenarioFromStorage(st, 'coal-coast')?.learn?.letter ?? '').toBe('');
+
+    ctrl.flushSave();
+    expect(loadScenarioFromStorage(st, 'coal-coast')?.learn?.reflections['prompt-1']).toBe('Immediate student reflection');
+    expect(loadScenarioFromStorage(st, 'coal-coast')?.learn?.letter).toBe('Immediate letter text');
+
+    // Starting a new game in another scenario preserves coal-coast's slot.
+    ctrl.newGame('green-valley');
+    expect(GameController.savedSummary()?.scenarioId).toBe('green-valley');
+    expect(Object.keys(GameController.savedSummaries()).sort()).toEqual(['coal-coast', 'green-valley']);
+
+    // Unsaved scenario returns false without clobbering current state.
+    expect(ctrl.loadSaved('red-dirt')).toBe(false);
+    expect(ctrl.state.scenarioId).toBe('green-valley');
+
+    // Resuming coal-coast restores its exact year and student reflections.
+    expect(ctrl.loadSaved('coal-coast')).toBe(true);
+    expect(ctrl.state.scenarioId).toBe('coal-coast');
+    expect(ctrl.state.year).toBe(coalYear);
+    expect(ctrl.state.learn?.reflections['prompt-1']).toBe('Immediate student reflection');
+    expect(ctrl.state.learn?.letter).toBe('Immediate letter text');
+    expect(GameController.savedSummary()?.scenarioId).toBe('coal-coast');
   });
 });

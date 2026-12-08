@@ -1,10 +1,10 @@
 // Client game controller: owns the GameState, dispatches actions to the pure sim, runs the Act 2 clock,
 // autosaves, keeps an undo snapshot, and broadcasts changes / events to the renderer and UI.
 import {
-  advanceDecade, advanceYear, applyAction, consumeEvents, createGame, loadFromStorage, MICRO, saveToStorage, startAct2, tick,
-  type Action, type TickResult, type ActionResult, type DecadeReport, type GameState, type ScenarioId, type SimEvent,
+  advanceDecade, advanceYear, applyAction, clearSave, consumeEvents, createGame, lastSavedSummary, listSavedSummaries,
+  loadFromStorage, loadScenarioFromStorage, MICRO, saveToStorage, startAct2, tick,
+  type Action, type ActionResult, type DecadeReport, type GameState, type SaveSummary, type ScenarioId, type SimEvent, type TickResult,
 } from '../sim';
-import { SAVE_KEY, deserialize } from '../sim/save';
 
 export type Speed = 0 | 1 | 2 | 4;
 /** Real seconds per in-game year at 1x (docs/GAMEPLAY.md: 15 s). */
@@ -36,6 +36,7 @@ export class GameController {
   private undoState: GameState | null = null;
   private handlers: Partial<Record<keyof GameEvents, unknown[]>> = {};
   private saveTimer = 0;
+  private idleSavePending = false;
   private lastSavedYear = -1;
   /** Real seconds accumulated but not yet handed to tick() (keeps tick calls >= 1/60 year apart). */
   private clockAcc = 0;
@@ -81,48 +82,85 @@ export class GameController {
   // ---------------------------------------------------------------- lifecycle
   static hasSave(): boolean {
     try {
-      return deserialize(localStorage.getItem(SAVE_KEY)) !== null;
+      return lastSavedSummary(localStorage) !== null;
     } catch {
       return false;
     }
   }
 
-  static savedSummary(): { scenarioId: ScenarioId; year: number; phase: GameState['phase'] } | null {
+  static savedSummary(): SaveSummary | null {
     try {
-      const s = deserialize(localStorage.getItem(SAVE_KEY));
-      return s ? { scenarioId: s.scenarioId, year: s.year, phase: s.phase } : null;
+      return lastSavedSummary(localStorage);
     } catch {
       return null;
     }
   }
 
+  static savedSummaries(): Partial<Record<ScenarioId, SaveSummary>> {
+    try {
+      return listSavedSummaries(localStorage);
+    } catch {
+      return {};
+    }
+  }
+
   newGame(id: ScenarioId, seed?: number): void {
+    if ((this.saveTimer || this.idleSavePending) && this.state.scenarioId !== id) {
+      this.flushSave();
+    } else if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = 0;
+    }
+    this.idleSavePending = false;
     this.undoState = null;
+    this.pre = null;
     this.state = createGame(id, seed);
     // Act 1 opens paused so the first buildings can go down before any year passes; a prebuilt Act 2 town runs at once.
     this.speed = this.state.phase === 'act2' ? 1 : 0;
     this.act1Acc = 0;
+    this.clockAcc = 0;
     this.lastSavedYear = this.state.year;
     this.emit('reset', this.state);
     this.emit('phase', this.state.phase, this.state);
     this.save();
   }
 
-  loadSaved(): boolean {
+  loadSaved(id?: ScenarioId): boolean {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = 0;
+    }
+    this.idleSavePending = false;
     let ls: Storage | null = null;
     try { ls = localStorage; } catch { ls = null; }
-    const s = loadFromStorage(ls);
+    let s: GameState;
+    if (id) {
+      const found = loadScenarioFromStorage(ls, id);
+      if (!found) return false;
+      s = found;
+    } else {
+      if (!lastSavedSummary(ls)) return false;
+      s = loadFromStorage(ls);
+    }
     this.undoState = null;
+    this.pre = null;
     this.state = s;
     this.speed = s.phase === 'act2' ? 1 : 0;
     this.act1Acc = 0;
+    this.clockAcc = 0;
     this.lastSavedYear = s.year;
     this.emit('reset', s);
     this.emit('phase', s.phase, s);
+    if (id) this.save();
     return true;
   }
 
   save(): void {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = 0;
+    }
+    this.idleSavePending = false;
     try {
       if (saveToStorage(localStorage, this.state)) this.emit('saved');
     } catch {
@@ -130,9 +168,18 @@ export class GameController {
     }
   }
 
-  resetSave(): void {
+  flushSave(): void {
+    if (this.saveTimer || this.idleSavePending) this.save();
+  }
+
+  resetSave(id?: ScenarioId): void {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = 0;
+    }
+    this.idleSavePending = false;
     try {
-      localStorage.removeItem(SAVE_KEY);
+      clearSave(localStorage, id);
     } catch {
       /* ignore */
     }
@@ -263,9 +310,11 @@ export class GameController {
       else if (this.state.year !== this.lastSavedYear) {
         // Yearly autosave in idle time, off the frame that simulated the season.
         this.lastSavedYear = this.state.year;
-        const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-        if (ric) ric(() => this.save(), { timeout: 1500 });
-        else this.save();
+        const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+        if (ric) {
+          this.idleSavePending = true;
+          ric(() => { if (this.idleSavePending) this.save(); }, { timeout: 1500 });
+        } else this.save();
       }
     }
   }
@@ -295,9 +344,9 @@ export class GameController {
       const res = tick({ ...cur, a2: { ...cur.a2, clockMicro: 0 } }, 0.25);
       this.pre = { grid: cur.grid, version: cur.version, res };
     };
-    const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
     if (ric) ric(run, { timeout: 2000 });
-    else window.setTimeout(run, 0);
+    else globalThis.setTimeout(run, 0);
   }
 
   /** Debug / tests: jump the Act 2 clock forward. */
@@ -317,7 +366,7 @@ export class GameController {
   }
 
   private scheduleSave(): void {
-    window.clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(() => this.save(), 1500);
+    clearTimeout(this.saveTimer);
+    this.saveTimer = globalThis.setTimeout(() => this.save(), 1500) as unknown as number;
   }
 }

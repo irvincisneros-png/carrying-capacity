@@ -1,4 +1,5 @@
 // Carrying Capacity - browser client entry.
+import './ui/fonts.css';
 import './ui/styles.css';
 import './ui/learn.css';
 import './ui/rail.css';

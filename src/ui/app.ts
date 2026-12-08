@@ -254,7 +254,14 @@ export class App {
     if (rig) rig.idleSpin = 0.05;
     this.title?.remove();
     this.title = showTitle({
-      continueGame: () => this.startPlaying(false),
+      continueGame: () => {
+        this.game.loadSaved();
+        this.startPlaying(false);
+      },
+      continueScenario: (id) => {
+        if (this.game.loadSaved(id)) this.startPlaying(false);
+        else this.newGame(id);
+      },
       newGame: (id) => this.newGame(id),
       settings: () => showSettings(this.renderer, GameController.hasSave() ? () => this.resetToTitle() : null),
       skipTutorial: () => {
@@ -262,7 +269,7 @@ export class App {
         try { SIM.saveProgress(localStorage, p); } catch { /* ignore */ }
         return p;
       },
-    }, GameController.savedSummary(), TEACHER, loadProgressSafe());
+    }, GameController.savedSummary(), TEACHER, loadProgressSafe(), GameController.savedSummaries());
     document.body.appendChild(this.title);
   }
 
@@ -301,11 +308,21 @@ export class App {
     } else this.checkPhase(s);
   }
 
-  private resetToTitle(): void {
-    this.game.resetSave();
-    const s = createGame('coal-coast');
+  private leaveToTitle(): void {
+    document.dispatchEvent(new CustomEvent('cc:flush'));
+    this.game.flushSave();
+    this.game.setSpeed(0);
+    this.rail.close();
+    this.showTitleScreen();
+  }
+
+  private resetToTitle(id?: ScenarioId): void {
+    this.game.resetSave(id);
+    const sum = GameController.savedSummary();
+    const s = createGame(sum?.scenarioId ?? 'coal-coast');
     this.game.state = s;
-    this.renderer.setWorld(s);
+    if (sum) this.game.loadSaved();
+    this.renderer.setWorld(this.game.state);
     this.showTitleScreen();
   }
 
@@ -337,6 +354,7 @@ export class App {
   // ---------------------------------------------------------------- learning layer
   private saveReflection(key: string, text: string): void {
     this.game.dispatch(key === 'letter' ? { type: 'learn', op: 'letter', text } as SIM.Action : { type: 'learn', op: 'reflect', key, text } as SIM.Action);
+    this.game.flushSave();
   }
 
   private openHousehold(): void {
@@ -366,7 +384,7 @@ export class App {
         sfx('good');
         if (this.game.state.flags['a2.stopgap']) toast('Act 2 begins, paused', 'The town has no power. Build gas stations first (Energy), then press play.', 'warn', UI_ICONS.warn, 9000);
         else toast('Act 2 begins', 'Time now flows. Use the speed buttons or Space to pause and plan.', 'good', UI_ICONS.sprout);
-      }, false, (k, t) => this.saveReflection(k, t));
+      }, false, (k, t) => this.saveReflection(k, t), () => this.game.flushSave());
     } else if (s.phase === 'epilogue' || s.phase === 'failed') {
       this.game.setSpeed(0);
       const rig = this.renderer.rig;
@@ -386,11 +404,12 @@ export class App {
       const prog = loadProgressSafe();
       const order = SIM.SCENARIO_IDS;
       const nextId = SIM.unlockedScenarios(prog, TEACHER).find((id) => id !== s.scenarioId && !SIM.starsOf(prog, id)) ?? null;
-      if (nextId && s.phase !== 'failed') next = { label: `Next: ${SIM.getScenario(nextId).name}`, go: () => { closeAllModals(); this.newGame(nextId); } };
-      else if (s.phase === 'failed') next = { label: 'Try again', go: () => { closeAllModals(); this.newGame(s.scenarioId); } };
+      if (nextId && s.phase !== 'failed') next = { label: `Next: ${SIM.getScenario(nextId).name}`, go: () => { closeAllModals(); this.game.flushSave(); this.newGame(nextId); } };
+      else if (s.phase === 'failed') next = { label: 'Try again', go: () => { closeAllModals(); this.game.flushSave(); this.newGame(s.scenarioId); } };
       void order;
-      showEnding(s, () => { closeAllModals(); this.resetToTitle(); }, rc, next, note, {
+      showEnding(s, () => { closeAllModals(); this.game.flushSave(); this.showTitleScreen(); }, rc, next, note, {
         save: (k, t) => this.saveReflection(k, t),
+        flush: () => this.game.flushSave(),
         household: () => this.openHousehold(),
         print: () => openPrintReport(this.game.state, reportCard(this.game.state)),
       });
@@ -537,23 +556,32 @@ export class App {
     R.add({ id: 'log', short: 'Log', label: 'Event log', icon: UI_ICONS.log, panels: [this.logDrawer], run: () => this.openLog(), onOpen: () => { this.unreadLog = 0; } });
     R.add({ id: 'household', short: 'Household', label: 'My household', icon: LEARN_ICONS.house, run: () => { sfx('click'); this.openHousehold(); } });
     R.add({ id: 'frame', short: 'Frame map', label: 'Frame map (F)', icon: RAIL_ICONS.frame, run: () => { sfx('click'); this.toggleFrame(); } });
-    R.add({ id: 'settings', short: 'Settings', label: 'Settings and help', icon: UI_ICONS.gear, run: () => { sfx('click'); showSettings(this.renderer, () => this.resetToTitle()); } });
+    R.add({ id: 'settings', short: 'Settings', label: 'Settings and help', icon: UI_ICONS.gear, run: () => { sfx('click'); showSettings(this.renderer, () => this.resetToTitle(this.game.state.scenarioId), () => this.leaveToTitle()); } });
     R.onChange = () => { this.updateRail(this.game.state); sfx('click'); };
   }
 
   /** Publish the heights the CSS needs (toolbar and top bar), so toasts, the rail and the guide sit clear of them at any size. */
   private watchLayout(): void {
     const root = document.documentElement;
+    let lastDock = '';
+    let lastHud = '';
+    let raf = 0;
     const measure = (): void => {
-      root.style.setProperty('--dock-h', `${Math.round(this.toolbar.el.getBoundingClientRect().height)}px`);
-      root.style.setProperty('--hud-bottom', `${Math.round(this.hud.el.getBoundingClientRect().bottom)}px`);
+      raf = 0;
+      const dock = `${Math.round(this.toolbar.el.getBoundingClientRect().height)}px`;
+      const hud = `${Math.round(this.hud.el.getBoundingClientRect().bottom)}px`;
+      if (dock !== lastDock) { lastDock = dock; root.style.setProperty('--dock-h', dock); }
+      if (hud !== lastHud) { lastHud = hud; root.style.setProperty('--hud-bottom', hud); }
+    };
+    const schedule = (): void => {
+      if (!raf) raf = window.requestAnimationFrame(measure);
     };
     if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(measure);
+      const ro = new ResizeObserver(schedule);
       ro.observe(this.toolbar.el);
       ro.observe(this.hud.el);
     }
-    window.addEventListener('resize', measure);
+    window.addEventListener('resize', schedule);
     measure();
   }
 
@@ -1007,6 +1035,14 @@ export class App {
     window.addEventListener('keyup', (e) => this.renderer.rig?.setKey(e.code, false));
     window.addEventListener('blur', () => { for (const c of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) this.renderer.rig?.setKey(c, false); });
     window.addEventListener('resize', () => this.syncUi(this.game.state, true));
+    const flushNow = (): void => {
+      document.querySelectorAll('textarea.reflect').forEach((el) => el.dispatchEvent(new Event('cc:flush')));
+      this.game.flushSave();
+    };
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    });
   }
 
   // ---------------------------------------------------------------- zones

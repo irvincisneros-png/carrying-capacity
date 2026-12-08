@@ -6,7 +6,7 @@ lead the transition to 2100 (Act 2) while keeping people and wildlife safe.
 
 - Play: `index.html` (the game). Teachers: `teacher.html` (lesson plans, syllabus map, scenario notes, limitations).
 - Stack: Vite + TypeScript (strict) + Three.js + `postprocessing` / N8AO, plain DOM UI, Vitest. No backend; saves
-  live in the browser's `localStorage`.
+  live locally in the browser's `localStorage` (one slot per scenario).
 
 ## Run, build, test
 
@@ -15,7 +15,7 @@ npm install
 npm run dev          # http://127.0.0.1:5173/carrying-capacity/
 npm test             # vitest run (about 670 tests, ~40 s; the balance suites play whole scenarios)
 npx tsc --noEmit -p .
-npm run build        # tsc + vite build -> dist/ (index.html, teacher.html, stylelab.html)
+npm run build        # tsc + vite build -> dist/ (index.html, teacher.html)
 npm run preview      # serves dist/ at /carrying-capacity/
 ```
 
@@ -25,7 +25,7 @@ URL switches: `?teacher` unlocks every scenario for that visit, `?debug` shows t
 ## Structure
 
 ```
-index.html, teacher.html, stylelab.html   Vite entries (stylelab is the art-direction lab, not shipped to students)
+index.html, teacher.html                   Production Vite entries (dist/); stylelab.html and modelviewer.html are local dev-only labs (npm run dev)
 src/
   sim/        Pure TypeScript simulation: no DOM or three.js imports, deterministic, fully unit-tested
     game.ts       createGame, applyAction (Act 1 decades), placement

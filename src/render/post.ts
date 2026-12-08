@@ -1,10 +1,9 @@
-// Post-processing per graphics tier (pmndrs postprocessing + N8AO), plus an era colour grade.
+// Post-processing per graphics tier (pmndrs postprocessing + lazy N8AO), plus an era colour grade.
 import {
   BlendFunction, BloomEffect, BrightnessContrastEffect, DepthOfFieldEffect, Effect, EffectComposer, EffectPass,
   HueSaturationEffect, KernelSize, RenderPass, SMAAEffect, SMAAPreset, TiltShiftEffect, ToneMappingEffect, ToneMappingMode,
   VignetteEffect,
 } from 'postprocessing';
-import { N8AOPostPass } from 'n8ao';
 import { Color, HalfFloatType, NeutralToneMapping, NoToneMapping, Uniform, Vector3, type Camera, type Scene, type WebGLRenderer } from 'three';
 import { TIERS, type Tier } from './quality';
 
@@ -35,7 +34,9 @@ export class GradeEffect extends Effect {
       ]),
     });
   }
+  get smog(): number { return this.uniforms.get('uSmog')!.value as number; }
   set smog(v: number) { this.uniforms.get('uSmog')!.value = v; }
+  get clean(): number { return this.uniforms.get('uClean')!.value as number; }
   set clean(v: number) { this.uniforms.get('uClean')!.value = v; }
 }
 
@@ -49,10 +50,10 @@ export interface Pipeline {
   setSize(w: number, h: number): void;
 }
 
-export function buildPipeline(renderer: WebGLRenderer, scene: Scene, camera: Camera, tier: Tier, focus: Vector3): Pipeline {
+export async function buildPipeline(renderer: WebGLRenderer, scene: Scene, camera: Camera, tier: Tier, focus: Vector3): Promise<Pipeline> {
   const direct = TIERS[tier]!.direct;
-  renderer.toneMapping = direct ? NeutralToneMapping : NoToneMapping;
   if (direct) {
+    renderer.toneMapping = NeutralToneMapping;
     // Potato path: no composer, no half-float targets, no full-screen passes. The scene is drawn into the (reduced
     // resolution) canvas with three's own neutral tone mapper; the era grade lives in the materials' haze instead.
     return {
@@ -63,12 +64,14 @@ export function buildPipeline(renderer: WebGLRenderer, scene: Scene, camera: Cam
       setSize: () => undefined,
     };
   }
+  const N8AOPostPass = tier >= 3 ? (await import('n8ao')).N8AOPostPass : null;
+  renderer.toneMapping = NoToneMapping;
   const composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType, depthBuffer: true, stencilBuffer: false, multisampling: 0 });
   composer.addPass(new RenderPass(scene, camera));
   const W = renderer.domElement.width;
   const H = renderer.domElement.height;
   let dof: DepthOfFieldEffect | undefined;
-  if (tier >= 3) {
+  if (tier >= 3 && N8AOPostPass) {
     const p = new N8AOPostPass(scene, camera, W, H);
     p.configuration.aoRadius = 0.9;
     p.configuration.distanceFalloff = 0.6;

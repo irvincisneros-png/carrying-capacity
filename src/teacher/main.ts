@@ -1,5 +1,6 @@
 // Teacher guide (teacher.html): the static guide plus the parts that must match the game's own data — each
 // scenario's goals, difficulty and play time, the reflection prompts and the "Simplified!" notes.
+import '../ui/fonts.css';
 import './teacher.css';
 import { REFLECTIONS, LETTER_PROMPT } from '../content/report';
 import { SIMPLIFIED } from '../content/simplified';

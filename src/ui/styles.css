@@ -71,17 +71,11 @@ kbd { font: 700 11px/1 var(--font); background: var(--paper-3); border-radius: 5
 .hud-center { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; max-width: 560px; margin: 0 auto; min-width: 0; }
 .hud-meters { display: flex; gap: 14px; padding: 8px 14px; }
 .meter { flex: 1; min-width: 0; }
-.meter-top { display: flex; align-items: center; gap: 6px; font-weight: 800; font-size: 13px; }
-.meter-top .ic { width: 20px; height: 20px; }
-.meter-top b { margin-left: auto; font-variant-numeric: tabular-nums; }
 .meter-bar { height: 10px; border-radius: 6px; background: var(--paper-3); overflow: hidden; margin-top: 4px; box-shadow: inset 0 1px 2px rgba(0,0,0,.15); position: relative; }
 .meter-bar i { position: absolute; inset: 0 auto 0 0; border-radius: 6px; transition: width .7s cubic-bezier(.2,.9,.3,1.2); }
 .meter.env i { background: linear-gradient(90deg, #7fb35a, #4f8a3e); }
 .meter.soc i { background: linear-gradient(90deg, #6fa8ff, #3d6fb0); }
 .meter.eco i { background: linear-gradient(90deg, #f7c94a, #e09a1c); }
-.meter .delta { font-size: 11px; font-weight: 900; margin-left: 4px; }
-.meter .delta.up { color: var(--good); } .meter .delta.down { color: var(--bad); }
-.hud-right { display: flex; gap: 8px; align-items: center; }
 .hud-climate { display: flex; gap: 2px; padding: 6px 8px; }
 .hud-climate .hud-stat:first-child { border-left: 0; }
 .bump { animation: bump .45s cubic-bezier(.2,1.6,.4,1); }
@@ -154,8 +148,7 @@ kbd { font: 700 11px/1 var(--font); background: var(--paper-3); border-radius: 5
 .tip .row span { white-space: nowrap; }
 .tip.card { transform: none; pointer-events: none; }
 
-/* ---------- right column: next decade / clock */
-.action { position: fixed; right: 12px; bottom: 150px; z-index: 21; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 300px; }
+/* ---------- next decade / undo */
 .demand { padding: 10px 14px; font-size: 13px; font-weight: 700; color: var(--ink-2); }
 .demand b { color: var(--ink); display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; color: var(--rust); }
 .nextbtn { font-size: 18px; padding: 14px 22px; border-radius: 18px; }
@@ -365,10 +358,8 @@ kbd { font: 700 11px/1 var(--font); background: var(--paper-3); border-radius: 5
   .hud { gap: 8px; }
   .iconbtn { width: 36px; height: 36px; border-radius: 10px; }
   .iconbtn .ic { width: 20px; height: 20px; }
-  .hud-right { gap: 4px; }
   .hud-center { max-width: 420px; }
   .hud-meters { gap: 10px; padding: 8px 10px; }
-  .meter-top .lbl { display: none; }
   .hud-year { font-size: 22px; padding: 2px 8px 2px 6px; }
   .hud-year small { white-space: nowrap; }
   .hud-stat { padding: 4px 8px; font-size: 15px; }
@@ -396,8 +387,6 @@ kbd { font: 700 11px/1 var(--font); background: var(--paper-3); border-radius: 5
   .hud-stat .ic { width: 20px; height: 20px; }
   .hud-climate { display: none; }
   .iconbtn { width: 38px; height: 38px; }
-  .meter-top { font-size: 11px; }
-  .meter-top .lbl { display: none; }
   .dock { bottom: 6px; width: calc(100vw - 12px); }
   .tool { width: 80px; }
   .tool.zone { width: 88px; }
@@ -406,7 +395,6 @@ kbd { font: 700 11px/1 var(--font); background: var(--paper-3); border-radius: 5
   .tool .key { display: none; }
   .tab span.t { display: none; }
   .tab { padding: 6px 10px; }
-  .action { right: 8px; bottom: 196px; max-width: 220px; }
   .demand { display: none; }
   .nextbtn { font-size: 15px; padding: 11px 14px; }
   .undo { left: 8px; bottom: 196px; }
@@ -432,10 +420,10 @@ kbd { font: 700 11px/1 var(--font); background: var(--paper-3); border-radius: 5
 .readout b { font-size: 15px; }
 .readout.g0 b { color: var(--bad); } .readout.g1 b { color: var(--warn); } .readout.g2 b { color: var(--good); }
 .graphs { top: 140px; }
-.tutorial { position: fixed; left: 10px; top: 86px; z-index: 22; width: 320px; padding: 12px 14px; border: 2px solid var(--gold); }
-.tutorial h3 { font-size: 18px; margin: 4px 0 2px; }
-.tutorial p { margin: 4px 0; font-size: 14px; }
-.tutorial.mini p, .tutorial.mini .tut-dots { display: none; }
+.tutorial:not(.badge) { position: fixed; left: 10px; top: 86px; z-index: 22; width: 320px; padding: 12px 14px; border: 2px solid var(--gold); }
+.tutorial:not(.badge) h3 { font-size: 18px; margin: 4px 0 2px; }
+.tutorial:not(.badge) p { margin: 4px 0; font-size: 14px; }
+.tutorial:not(.badge).mini p, .tutorial:not(.badge).mini .tut-dots { display: none; }
 .tut-dots { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .tut-dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--paper-3); }
 .tut-dots i.done { background: var(--good); } .tut-dots i.cur { background: var(--gold); box-shadow: 0 0 0 3px rgba(242,182,50,.35); }
@@ -446,8 +434,8 @@ kbd { font: 700 11px/1 var(--font); background: var(--paper-3); border-radius: 5
 .scen .stars-s .ic { width: 16px; height: 16px; }
 .star-total { display: flex; align-items: center; gap: 6px; font-weight: 900; }
 .star-total .ic { width: 22px; height: 22px; }
-@media (max-width: 900px) { .readouts { top: auto; bottom: 186px; right: auto; left: 6px; flex-wrap: wrap; max-width: 60vw; } .tutorial { top: 256px; width: min(320px, calc(100vw - 12px)); } }
-@media (max-width: 700px) { .readouts { bottom: 250px; } .tutorial { top: auto; bottom: 186px; left: 6px; } .tutorial p { font-size: 13px; } }
+@media (max-width: 900px) { .readouts { top: auto; bottom: 186px; right: auto; left: 6px; flex-wrap: wrap; max-width: 60vw; } .tutorial:not(.badge) { top: 256px; width: min(320px, calc(100vw - 12px)); } }
+@media (max-width: 700px) { .readouts { bottom: 250px; } .tutorial:not(.badge) { top: auto; bottom: 186px; left: 6px; } .tutorial:not(.badge) p { font-size: 13px; } }
 /* Short laptop screens: keep the power-grid panel clear of the build dock's tab row. */
 @media (max-height: 820px) and (min-width: 901px) {
   .energy { bottom: 200px; }
@@ -458,7 +446,6 @@ kbd { font: 700 11px/1 var(--font); background: var(--paper-3); border-radius: 5
 @media (max-width: 700px) {
   .iconbtn { width: 34px; height: 34px; border-radius: 10px; }
   .iconbtn .ic { width: 20px; height: 20px; }
-  .hud-right { flex-wrap: wrap; gap: 4px; }
   .tabs { justify-content: flex-start; overflow-x: auto; max-width: 100%; align-self: stretch; scrollbar-width: none; }
   .tab { flex: 0 0 auto; padding: 6px 9px; }
   .tab .badge { padding: 0 !important; width: 8px; height: 8px; border-radius: 50%; font-size: 0 !important; }

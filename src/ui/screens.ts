@@ -28,12 +28,38 @@ import { CAST } from '../content/residents';
 import { SIMPLIFIED } from '../content/simplified';
 
 /** A reflection box that remembers what the player wrote (saved with the game) and shows it again. */
-export function reflectBox(key: string, initial: string, save?: (key: string, text: string) => void, placeholder = 'Your thoughts (copy these into your workbook)', rows = 2): HTMLTextAreaElement {
+export function reflectBox(
+  key: string,
+  initial: string,
+  save?: (key: string, text: string) => void,
+  placeholder = 'Your thoughts (saved on this device — print or copy at the end)',
+  rows = 2,
+  flush?: () => void,
+): HTMLTextAreaElement {
   const t = h('textarea', { class: 'reflect', rows, placeholder, 'data-reflect': key.slice(0, 40) }) as HTMLTextAreaElement;
   t.value = initial;
+  let lastSaved = initial;
   let timer = 0;
-  t.addEventListener('input', () => { window.clearTimeout(timer); timer = window.setTimeout(() => save?.(key, t.value), 500); });
-  t.addEventListener('blur', () => { window.clearTimeout(timer); if (t.value !== initial) save?.(key, t.value); });
+  const commit = (): void => {
+    clearTimeout(timer);
+    timer = 0;
+    if (t.value !== lastSaved) {
+      lastSaved = t.value;
+      save?.(key, lastSaved);
+    }
+  };
+  t.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = globalThis.setTimeout(commit, 300) as unknown as number;
+  });
+  t.addEventListener('blur', () => {
+    commit();
+    flush?.();
+  });
+  t.addEventListener('cc:flush', () => {
+    commit();
+    flush?.();
+  });
   return t;
 }
 
@@ -53,12 +79,20 @@ export const ACK =
 // ---------------------------------------------------------------- title
 export interface TitleHandlers {
   continueGame(): void;
+  continueScenario?(id: ScenarioId): void;
   newGame(id: ScenarioId): void;
   settings(): void;
   skipTutorial(): Progress;
 }
 
-export function showTitle(hd: TitleHandlers, saved: { scenarioId: ScenarioId; year: number; phase: string } | null, teacher: boolean, progress: Progress): HTMLElement {
+export function showTitle(
+  hd: TitleHandlers,
+  saved: { scenarioId: ScenarioId; year: number; phase: string } | null,
+  teacher: boolean,
+  progress: Progress,
+  savedSummaries?: Partial<Record<ScenarioId, { scenarioId: ScenarioId; year: number; phase: string }>>,
+): HTMLElement {
+  const summaries = savedSummaries ?? (saved ? { [saved.scenarioId]: saved } : {});
   const root = h('div', { class: 'title' });
   const logo = h('div', { class: 'logo' }, h('h1', null, 'Carrying Capacity'), h('p', null, 'Build a town. Watch the air. Then help the land heal.'));
   const card = h('div', { class: 'title-card panel' });
@@ -85,12 +119,67 @@ export function showTitle(hd: TitleHandlers, saved: { scenarioId: ScenarioId; ye
         const ok = isScenarioUnlocked(progress, id, teacher);
         const why = ok ? null : lockedReason(progress, id, names, teacher);
         const mins = sc.playMinutes ? `${sc.playMinutes[0]}–${sc.playMinutes[1]} min` : '';
-        return h('button', { class: 'scen', disabled: !ok, onclick: () => { sfx('click'); hd.newGame(id); } },
-          svg(ok ? SCEN_ICON[id] : UI_ICONS.lock),
-          h('div', { style: 'flex:1' }, h('h3', null, sc.name, h('span', { class: `badge ${sc.difficulty}` }, sc.difficulty)),
+        const sum = ok ? summaries[id] : undefined;
+        if (!sum) {
+          return h('button', { class: 'scen', type: 'button', 'data-scen': id, disabled: !ok, onclick: () => { unlockAudio(); sfx('click'); hd.newGame(id); } },
+            svg(ok ? SCEN_ICON[id] : UI_ICONS.lock),
+            h('div', { style: 'flex:1' }, h('h3', null, sc.name, h('span', { class: `badge ${sc.difficulty}` }, sc.difficulty)),
+              h('p', null, sc.blurb),
+              h('div', { class: 'meta' }, mins ? h('span', null, `⏱ ${mins}`) : null, h('span', null, `${sc.mapW}×${sc.mapH} map`), starsOf(progress, id) > 0 ? starRow(starsOf(progress, id)) : null),
+              why ? h('p', { style: 'font-weight:800;margin-top:4px' }, why) : null));
+        }
+        const resume = (): void => {
+          unlockAudio();
+          sfx('click');
+          if (hd.continueScenario) hd.continueScenario(id);
+          else hd.continueGame();
+        };
+        let armed = false;
+        let armTimer = 0;
+        const restartBtn = h('button', {
+          class: 'btn small',
+          type: 'button',
+          'data-qa': `restart-${id}`,
+          style: 'width:auto;font-size:13px;padding:6px 12px;background:var(--paper-3)',
+          onclick: (e: Event) => {
+            e.stopPropagation();
+            unlockAudio();
+            sfx('click');
+            if (!armed) {
+              armed = true;
+              restartBtn.textContent = 'Click again to restart';
+              restartBtn.style.background = '#f6d2c8';
+              restartBtn.style.color = '#7a1a10';
+              clearTimeout(armTimer);
+              armTimer = globalThis.setTimeout(() => {
+                armed = false;
+                restartBtn.textContent = 'Start over';
+                restartBtn.style.background = 'var(--paper-3)';
+                restartBtn.style.color = '';
+              }, 4000) as unknown as number;
+              return;
+            }
+            clearTimeout(armTimer);
+            hd.newGame(id);
+          },
+        }, 'Start over') as HTMLButtonElement;
+        const continueBtn = h('button', {
+          class: 'btn small primary',
+          type: 'button',
+          'data-qa': `continue-${id}`,
+          style: 'width:auto;font-size:13px;padding:6px 14px',
+          onclick: (e: Event) => {
+            e.stopPropagation();
+            resume();
+          },
+        }, `Continue · ${sum.year}`);
+        return h('div', { class: 'scen', 'data-scen': id, style: 'cursor:pointer', onclick: () => resume() },
+          svg(SCEN_ICON[id]),
+          h('div', { style: 'flex:1;min-width:0' },
+            h('h3', null, sc.name, h('span', { class: `badge ${sc.difficulty}` }, sc.difficulty), h('span', { class: 'badge', style: 'background:var(--teal)' }, `Saved · ${sum.year}`)),
             h('p', null, sc.blurb),
             h('div', { class: 'meta' }, mins ? h('span', null, `⏱ ${mins}`) : null, h('span', null, `${sc.mapW}×${sc.mapH} map`), starsOf(progress, id) > 0 ? starRow(starsOf(progress, id)) : null),
-            why ? h('p', { style: 'font-weight:800;margin-top:4px' }, why) : null));
+            h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' }, continueBtn, restartBtn)));
       })),
       !isScenarioUnlocked(progress, 'coal-coast', teacher)
         ? h('button', { class: 'btn small ghost', onclick: () => { progress = hd.skipTutorial(); pick(); } }, 'I have played before: skip the tutorial')
@@ -187,7 +276,7 @@ export function showDecadeReport(r: DecadeReport, onClose: () => void, extra?: R
 }
 
 // ---------------------------------------------------------------- present day + turning point
-export function showTurningPoint(s: GameState, onBegin: () => void, storyOnly = false, save?: (key: string, text: string) => void): void {
+export function showTurningPoint(s: GameState, onBegin: () => void, storyOnly = false, save?: (key: string, text: string) => void, flush?: () => void): void {
   const tp = s.turningPoint;
   const last = s.history[s.history.length - 1];
   const sources = last ? [...EMISSION_CATEGORIES].map((c) => ({ c, v: s.history.reduce((n, r) => n + r.emissionsKt[c], 0) })).sort((a, b) => b.v - a.v).slice(0, 3) : [];
@@ -197,6 +286,10 @@ export function showTurningPoint(s: GameState, onBegin: () => void, storyOnly = 
     'What would you change if you did it again?',
   ];
   const step1 = (): void => {
+    const boxes = prompts.map((p) => {
+      const box = reflectBox(p, learnOf(s).reflections[p] ?? '', save, undefined, 2, flush);
+      return { p, box };
+    });
     const m = openModal([
       h('div', { class: 'kicker' }, `Present day · ${s.year}`),
       h('h2', null, 'Look what you built'),
@@ -208,8 +301,8 @@ export function showTurningPoint(s: GameState, onBegin: () => void, storyOnly = 
         h('div', { class: 'stat' }, h('small', null, 'Economy'), h('b', null, String(Math.round(s.meters.economy)))),
         h('div', { class: 'stat' }, h('small', null, 'Top 3 sources'), h('div', { style: 'font-size:13px;font-weight:800' }, sources.map((x) => `${CAT_NAME[x.c]} ${fmtInt(x.v)} kt`).join(' · ')))),
       h('h3', { style: 'margin-top:8px' }, 'Think about it'),
-      ...prompts.map((p) => h('div', { style: 'margin-top:8px' }, h('b', { style: 'font-size:14px' }, p), reflectBox(p, learnOf(s).reflections[p] ?? '', save))),
-      h('div', { class: 'modal-actions' }, h('button', { class: 'btn primary', onclick: () => { m.close(); step2(); } }, 'Continue')),
+      ...boxes.map(({ p, box }) => h('div', { style: 'margin-top:8px' }, h('b', { style: 'font-size:14px' }, p), box)),
+      h('div', { class: 'modal-actions' }, h('button', { class: 'btn primary', onclick: () => { boxes.forEach(({ box }) => box.dispatchEvent(new Event('cc:flush'))); m.close(); step2(); } }, 'Continue')),
     ], { wide: true, closable: false });
   };
   const step2 = (): void => {
@@ -279,6 +372,7 @@ function castSpeaker(id: ScenarioId, residentId: string): Speaker {
 export interface EndingHooks {
   /** Save a reflection answer (by prompt) or the letter. */
   save(key: string, text: string): void;
+  flush?(): void;
   household(): void;
   print(): void;
 }
@@ -294,6 +388,18 @@ export function showEnding(s: GameState, onTitle: () => void, card?: ReportCard,
     stars: failed ? 0 : s.a2.outcome?.success ? (objs.some((o) => o.bonus && o.status === 'met') ? 2 : 1) : 0,
     items: objs.map((o) => ({ label: degC(o.label), grade: o.status === 'met' ? 'A' : o.status === 'pending' ? '–' : o.status === 'missed' ? 'D' : 'C', ok: o.status === 'met' || o.status === 'pending', detail: o.current === null ? 'Measured in a later update' : `Ended at ${o.metric === 'warming' ? fmt1(o.current) + ' °C' : Math.round(o.current)}` })),
   };
+  const boxes = (rc.reflection?.length ? rc.reflection : ['What would you tell Sam and Jordan about the world you left them?']).map((q) => {
+    const box = reflectBox(
+      q,
+      learnOf(s).reflections[q] ?? (/letter/i.test(q) ? learnOf(s).letter : ''),
+      hooks ? (k, t) => { hooks.save(k, t); if (/letter/i.test(k)) hooks.save('letter', t); } : undefined,
+      undefined,
+      /letter/i.test(q) ? 4 : 2,
+      hooks?.flush,
+    );
+    return { q, box };
+  });
+  const flushBoxes = (): void => { boxes.forEach(({ box }) => box.dispatchEvent(new Event('cc:flush'))); };
   openModal([
     h('div', { class: 'kicker' }, failed ? `The town couldn't hold on · ${s.year}` : `Epilogue · ${s.year}`),
     h('h2', null, failed ? 'The end of the line' : rc.title),
@@ -302,15 +408,14 @@ export function showEnding(s: GameState, onTitle: () => void, card?: ReportCard,
     act1Badge(s),
     GraphsPanel.staticGraphs(s),
     h('h3', null, 'Think about it'),
-    ...(rc.reflection?.length ? rc.reflection : ['What would you tell Sam and Jordan about the world you left them?']).map((q) =>
-      h('div', { style: 'margin-top:8px' }, h('b', { style: 'font-size:14px' }, q), reflectBox(q, learnOf(s).reflections[q] ?? (/letter/i.test(q) ? learnOf(s).letter : ''), hooks ? (k, t) => { hooks.save(k, t); if (/letter/i.test(k)) hooks.save('letter', t); } : undefined, 'Your thoughts', /letter/i.test(q) ? 4 : 2))),
+    ...boxes.map(({ q, box }) => h('div', { style: 'margin-top:8px' }, h('b', { style: 'font-size:14px' }, q), box)),
     hooks ? h('p', { class: 'muted', style: 'font-size:12.5px;margin:6px 0 0' }, 'What you write here is saved with your game, so it will still be here if you come back.') : null,
     unlockedNote ? h('div', { class: 'fact', style: 'background:#fff1c8' }, svg(UI_ICONS.star), h('p', null, h('b', null, 'Unlocked: '), unlockedNote)) : null,
     h('div', { class: 'modal-actions' },
-      hooks ? h('button', { class: 'btn teal', 'data-qa': 'open-household', onclick: () => hooks.household() }, svg(LEARN_ICONS.house), 'My household') : null,
-      hooks ? h('button', { class: 'btn', 'data-qa': 'open-print', onclick: () => hooks.print() }, svg(LEARN_ICONS.printer), 'Print my report') : null,
-      h('button', { class: `btn ${next ? '' : 'primary'}`, onclick: onTitle }, 'Back to title'),
-      next ? h('button', { class: 'btn primary', onclick: next.go }, svg(UI_ICONS.play), next.label) : null),
+      hooks ? h('button', { class: 'btn teal', 'data-qa': 'open-household', onclick: () => { flushBoxes(); hooks.household(); } }, svg(LEARN_ICONS.house), 'My household') : null,
+      hooks ? h('button', { class: 'btn', 'data-qa': 'open-print', onclick: () => { flushBoxes(); hooks.print(); } }, svg(LEARN_ICONS.printer), 'Print my report') : null,
+      h('button', { class: `btn ${next ? '' : 'primary'}`, onclick: () => { flushBoxes(); onTitle(); } }, 'Back to title'),
+      next ? h('button', { class: 'btn primary', onclick: () => { flushBoxes(); next.go(); } }, svg(UI_ICONS.play), next.label) : null),
   ], { wide: true, closable: true });
   void objectiveRow;
 }
@@ -330,7 +435,7 @@ export function showSimplified(): void {
 }
 
 // ---------------------------------------------------------------- settings
-export function showSettings(r: GameRenderer, onReset: (() => void) | null): void {
+export function showSettings(r: GameRenderer, onReset: (() => void) | null, onTitle?: (() => void) | null): void {
   const tiers = h('div', { class: 'seg' });
   const draw = (): void => {
     tiers.replaceChildren(
@@ -359,6 +464,8 @@ export function showSettings(r: GameRenderer, onReset: (() => void) | null): voi
       'Drag: pan · Right-drag / two fingers: turn · Scroll / pinch: zoom', h('br'), h('kbd', null, 'Q'), ' ', h('kbd', null, 'E'), ' turn 90° · ', h('kbd', null, 'R'), ' rotate building · ', h('kbd', null, 'X'), ' demolish · ', h('kbd', null, 'Esc'), ' cancel · ', h('kbd', null, 'G'), ' graphs · ', h('kbd', null, 'Ctrl Z'), ' undo · ', h('kbd', null, 'Space'), ' pause (Act 2)'))),
     h('div', { class: 'settings-row' }, h('div', null, h('b', null, 'Simplified!'), h('div', { class: 'muted', style: 'font-size:12px' }, 'Where this game bends reality to stay playable, and what is really true.')),
       h('button', { class: 'btn small teal', onclick: () => showSimplified() }, 'Read')),
-    onReset ? h('div', { class: 'settings-row' }, h('div', null, h('b', null, 'Start over'), h('div', { class: 'muted', style: 'font-size:12px' }, 'Deletes your saved game.')), h('button', { class: 'btn small', style: 'background:#f6d2c8;color:#7a1a10', onclick: () => { if (confirm('Delete your saved game and return to the title screen?')) { m.close(); onReset(); } } }, 'Reset game')) : null,
+    onTitle ? h('div', { class: 'settings-row' }, h('div', null, h('b', null, 'Switch place'), h('div', { class: 'muted', style: 'font-size:12px' }, 'Saves this town and returns to the title screen.')),
+      h('button', { class: 'btn small', 'data-qa': 'settings-title', onclick: () => { m.close(); onTitle(); } }, 'Title screen')) : null,
+    onReset ? h('div', { class: 'settings-row' }, h('div', null, h('b', null, 'Start over'), h('div', { class: 'muted', style: 'font-size:12px' }, onTitle ? 'Deletes this scenario\'s saved game.' : 'Deletes all saved games.')), h('button', { class: 'btn small', style: 'background:#f6d2c8;color:#7a1a10', onclick: () => { if (confirm(onTitle ? 'Delete this scenario\'s saved game and return to the title screen?' : 'Delete all saved games?')) { m.close(); onReset(); } } }, 'Reset game')) : null,
   ]);
 }

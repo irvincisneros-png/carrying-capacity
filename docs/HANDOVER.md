@@ -52,14 +52,18 @@ then `docs/GAMEPLAY.md` (the design) and `docs/reviews/qa-playthrough.md` (three
 - **Scenario mechanics** (`sim/mechanics/index.ts`): a scenario lists the modules it uses; the engine calls
   `mechBegin / mechSeason / mechYear / mechIncome / mechPlaced / mechMetric` and never knows scenario names. Module
   state lives in `GameState.flags` (prefixed keys such as `w.` river, `r.` reef, `o.` outback, `c.` city).
-- **Saves**: `sim/save.ts` serialises to `localStorage` key `cc.save.v1` (one slot). New fields should go in
-  `flags` or be optional, so old saves keep loading; `tests/save.test.ts` and `tests/layers-save.test.ts` cover this.
+- **Saves**: `sim/save.ts` serialises locally to `localStorage` with one slot per scenario (`cc.save.v1.<scenarioId>`,
+  with backwards-compatible fallback from the legacy `cc.save.v1` key), plus an immediate local flush for reflections on
+  tab hide/close. New fields should go in `flags` or be optional, so old saves keep loading; `tests/save.test.ts` and
+  `tests/layers-save.test.ts` cover this.
 - **Rendering**: the renderer diffs state by version and chunk; vegetation and ambient life rebuild on later frames
-  (one per frame). Quality tiers in `render/quality.ts`.
+  (one per frame). Quality tiers in `render/quality.ts`. Post-processing (`postprocessing` and `n8ao`) is lazy-loaded off
+  the initial bundle so low-tier school devices do not download it upfront, and UI fonts (`Fredoka`, `Nunito`) are
+  self-hosted `.woff2` assets with no Google Fonts network dependency.
 
 ## Zoning (the town grows itself; phases 1 to 3)
 
-Spec: `docs/plans/zoning-spec.md`; rules for players and teachers: `docs/GAMEPLAY.md` section 2c. Branch `zoning`, draft PR #1; **never merge or push to `main`** until the owner says so.
+Spec: `docs/plans/zoning-spec.md`; rules for players and teachers: `docs/GAMEPLAY.md` section 2c. Merged to `main` and live.
 
 - **Sim** (`src/sim/zoning.ts`, pure and deterministic). `grid.zoning` is a Uint8 per tile (0 none, 1 R-low, 2 R-med, 3 R-high, 4 shops and offices, 5 light industry; absent in old saves, migrated in `save.ts`). A grown building is an ordinary 1x1 `PlacedBuilding` (`zres1`, `zres2`, `zres3`, `zcom`, `zind`) with `grown: true`, `builtYear`, and `blocked` / `empty` for the decline rule, so economy, grid, pollution, road access, commuting and the ledger need no special cases. Actions: `zone` (rectangle, with `zonePlan` for the live cost) and `retrofit`. `growZones(s, year)` runs from Act 1 `advanceYear` and the Act 2 year end: decline, density swaps, then growth by family (road access, then distance to the town centre, then `seasonRng`). `zoneReasons` (one reason per zoned tile, cached by version) and `zoneBlockers` feed the hover text and the Town needs drawer; `reasonTextFor` adds the council fee and the budget to "Waiting for money". `growthLine` writes the yearly Log sentence (a `story` event on the `growth` channel, kept out of Town voices). `fillFn` (`zonefill.ts`) halves high-rise homes without transit. `COMMUTE_KT` and `COMMUTE_OVERHEAD` (in `roads.ts`) make sprawl visible in transport CO2.
 - **Land per person** (`sim/ledger.ts`): `landPerPerson`, `decadeCost` (adds `clearedM2` / `roadM` before and after, optional so old saves still show a ledger), `footprintOf` (`sim/report.ts`, the report card line). UI: `ui/townzones.ts` (the Land per person block and the "Zones waiting" lines with Locate, drawn in the Town needs drawer), two rows in `ledgerView` (`ui/act1.ts`), a footprint row in the report card (`ui/adapters.ts`).
@@ -174,8 +178,10 @@ of cottages, rooftop solar, street trees, seawall or wildlife crossings (every t
 apart), coral nurseries (6), wetlands and phytoremediation beds (4) along the stroke. Rehabilitation (Red Dirt),
 co-management and cool burns already act on a whole patch per click. Touch still places one piece per tap.
 
-**Saves.** Still version 4; a save keeps the grid it was made on (a 40x40 Coal Coast save loads and plays on this build,
-checked for all six scenarios at their old sizes). The camera frames a loaded game on its town.
+**Saves.** Still version 4, stored per scenario under `cc.save.v1.<scenarioId>` (falling back to legacy `cc.save.v1`),
+with reflection drafts flushed immediately to `localStorage` on tab hide/close; a save keeps the grid it was made on (a
+40x40 Coal Coast save loads and plays on this build, checked for all six scenarios at their old sizes). The camera frames
+a loaded game on its town.
 
 ## Bridges and entrance roads (round 7)
 
@@ -211,7 +217,7 @@ Student feedback was "the window seems cluttered", so the HUD is now minimal and
 - **Toasts** (`ui/modal.ts`): two at most, bottom-left above the toolbar, capped at 5 to 7.5 s, duplicates replaced. Resident remarks no longer toast (they go to Town voices and the badge); the decade "The 2030s" toast is gone (the year is in the top bar and the numbers are in Graphs).
 - **Phones (<= 700 px)**: the rail is a bottom-right More button and a bottom sheet of labelled buttons; drawers are bottom sheets.
 - **Remembered per viewer** (`ui/prefs.ts`, localStorage `cc.ui.*`, always in try/catch): the last open drawer (`drawer`), the guide's pill state (`guide`), the rail folded (`rail`).
-- **CSS**: `ui/rail.css` overrides the old fixed-position rules in `styles.css` / `learn.css` (those rules for `.rightcol`, `.act2btns`, `.learn-menu`, `.hud-right` are now dead and can be deleted). `--dock-h` and `--hud-bottom` are set from the toolbar and top bar heights (`App.watchLayout`) so toasts, the rail and the guide always clear them.
+- **CSS**: `ui/rail.css` overrides the panel positioning rules from `styles.css` / `learn.css` inside `.railhost` (the dead pre-declutter rules for `.rightcol`, `.act2btns`, `.learn-menu`, `.hud-right`, `.meter-top`, `.action` and `.hud-center .clock` have been removed). `--dock-h` and `--hud-bottom` are set from the toolbar and top bar heights (`App.watchLayout`) so toasts, the rail and the guide always clear them.
 - **Checks**: `node tools/declutter-shots.mjs <prefix> --check` (server: `npx vite --port 8478`) takes the before/after shots and checks panel bounding boxes at 1280x720, 1366x768, 1600x900, 1920x1080 and 375x812, with toasts and with every drawer open. Shots are in `docs/screens/declutter-*.png`. `tools/cdp-shots.mjs` (WP8) still uses the old Learn menu and HUD selectors and needs updating before reuse.
 
 ## Known issues
@@ -224,7 +230,7 @@ Student feedback was "the window seems cluttered", so the HUD is now minimal and
   plan's banking only helps when switched on before dry years; the teacher page and policy text say so.
 - The Act 2 clock widget is not refreshed by the debug-only `__cc.game.debugTick` while paused (it catches up on the
   next real tick). Players never see this.
-- `vite build` warns that the main chunk is over 900 kB (three.js + post-processing); it loads once and is cached.
+- Post-processing (`postprocessing` and `n8ao`) is lazy-loaded in a separate chunk so low-tier school devices do not download it upfront, and `Fredoka` / `Nunito` are self-hosted `.woff2` assets (no Google Fonts network dependency). The core `three.js` bundle loads once and is cached (`stylelab.html` and `modelviewer.html` are excluded from `dist/` and remain dev-only via `npm run dev`).
 - Phones work at 375 px but are cramped; a laptop is the intended device.
 - The water kit readings are a model tuned to sit near the NSW / ANZECC trigger values, not real measurements; the figures flagged as uncertain in `docs/research/wp8-wp9-facts.md` are worded cautiously in the game. Confirm the ANZG 2018 tables before the text goes to print.
 - The land limits constants (`CAP` in `sim/capacity.ts`, `content/capacity.ts`) were tuned on the scripted players on the maps as they were; after a map is resized, re-run `tests/capacity.test.ts` and re-tune (the thoughtful runs must end under the line, the idle runs over it).
@@ -235,7 +241,7 @@ Student feedback was "the window seems cluttered", so the HUD is now minimal and
 2. Classroom pilot with one Year 9 class: watch where students get stuck (QA estimates are adult driver-based).
 3. Done in Round 6 (WP8): the report, reflections and household choices print from the end screen. Remaining idea: a teacher view that collects them from a class.
 4. Optional: let the scripted balance players fund community projects, and add a balance band for them.
-5. Optional: code-split three.js post-processing to shrink the first load on slow school networks.
+5. Done: post-processing (`postprocessing` / `n8ao`) is lazy-loaded off the initial bundle and fonts are self-hosted `.woff2` assets for slow or offline-restricted school networks.
 
 ## Deployment
 

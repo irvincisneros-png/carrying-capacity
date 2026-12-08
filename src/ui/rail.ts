@@ -54,11 +54,21 @@ export class Rail {
     this.rail.classList.toggle('min', this.collapsed);
     this.toggleBtn.setAttribute('aria-expanded', String(!this.collapsed));
     if (typeof ResizeObserver !== 'undefined') {
-      new ResizeObserver(() => this.layout()).observe(this.el);
-      // The top bar keeps clear of the rail: publish the rail's width so the HUD row stops short of it.
+      let layoutRaf = 0;
       new ResizeObserver(() => {
-        const phone = window.matchMedia('(max-width: 700px)').matches;
-        document.documentElement.style.setProperty('--rail-w', phone ? '0px' : `${Math.round(this.rail.getBoundingClientRect().width)}px`);
+        if (!layoutRaf) layoutRaf = window.requestAnimationFrame(() => { layoutRaf = 0; this.layout(); });
+      }).observe(this.el);
+      // The top bar keeps clear of the rail: publish the rail's width so the HUD row stops short of it.
+      let railWRaf = 0;
+      let lastRailW = '';
+      new ResizeObserver(() => {
+        if (railWRaf) return;
+        railWRaf = window.requestAnimationFrame(() => {
+          railWRaf = 0;
+          const phone = window.matchMedia('(max-width: 700px)').matches;
+          const w = phone ? '0px' : `${Math.round(this.rail.getBoundingClientRect().width)}px`;
+          if (w !== lastRailW) { lastRailW = w; document.documentElement.style.setProperty('--rail-w', w); }
+        });
       }).observe(this.rail);
     }
     window.addEventListener('resize', () => this.layout());

@@ -1,7 +1,6 @@
 import { isBuildingId } from './buildings';
 import { SAVE_VERSION, createGame } from './game';
-import { isScenarioId } from './scenarios';
-import { getScenario } from './scenarios';
+import { SCENARIO_IDS, getScenario, isScenarioId } from './scenarios';
 import { EMISSION_CATEGORIES } from './types';
 import { chunkCount, markSignificant } from './terrain';
 import { enterTurningPoint } from './act2';
@@ -16,6 +15,17 @@ import type {
 } from './types';
 
 export const SAVE_KEY = 'cc.save.v1';
+export const LAST_SAVE_KEY = 'cc.save.last';
+
+export interface SaveSummary {
+  scenarioId: ScenarioId;
+  year: number;
+  phase: Phase;
+}
+
+export function saveKeyFor(id: ScenarioId): string {
+  return `${SAVE_KEY}.${id}`;
+}
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -287,31 +297,117 @@ export function deserialize(text: string | null): GameState | null {
 
 export function saveToStorage(storage: StorageLike, state: GameState): boolean {
   try {
-    storage.setItem(SAVE_KEY, serialize(state));
+    const raw = serialize(state);
+    storage.setItem(saveKeyFor(state.scenarioId), raw);
+    storage.setItem(LAST_SAVE_KEY, state.scenarioId);
+    storage.setItem(SAVE_KEY, raw);
     return true;
   } catch {
     return false;
   }
 }
 
-/** Loads a save; a missing/corrupt/old save falls back to a fresh game. */
+/** Loads a specific scenario's save slot, falling back to the legacy single-slot key if it holds that scenario. */
+export function loadScenarioFromStorage(
+  storage: StorageLike | null | undefined,
+  id: ScenarioId,
+): GameState | null {
+  if (!storage) return null;
+  try {
+    const slot = deserialize(storage.getItem(saveKeyFor(id)));
+    if (slot && slot.scenarioId === id) return slot;
+    const legacy = deserialize(storage.getItem(SAVE_KEY));
+    if (legacy && legacy.scenarioId === id) return legacy;
+  } catch {
+    /* fall through */
+  }
+  return null;
+}
+
+/** Loads the most recent save; a missing/corrupt/old save falls back to any valid scenario slot, then a fresh game. */
 export function loadFromStorage(
   storage: StorageLike | null | undefined,
   fallbackScenario: ScenarioId = 'coal-coast',
   seed?: number,
 ): GameState {
-  try {
-    const loaded = deserialize(storage ? storage.getItem(SAVE_KEY) : null);
-    if (loaded) return loaded;
-  } catch {
-    /* fall through */
+  if (storage) {
+    try {
+      const last = storage.getItem(LAST_SAVE_KEY);
+      if (last && isScenarioId(last)) {
+        const fromLast = loadScenarioFromStorage(storage, last);
+        if (fromLast) return fromLast;
+      }
+      const legacy = deserialize(storage.getItem(SAVE_KEY));
+      if (legacy) return legacy;
+      for (const id of SCENARIO_IDS) {
+        const slot = deserialize(storage.getItem(saveKeyFor(id)));
+        if (slot && slot.scenarioId === id) return slot;
+      }
+    } catch {
+      /* fall through */
+    }
   }
   return createGame(fallbackScenario, seed);
 }
 
-export function clearSave(storage: StorageLike): void {
+export function listSavedSummaries(
+  storage: StorageLike | null | undefined,
+): Partial<Record<ScenarioId, SaveSummary>> {
+  const out: Partial<Record<ScenarioId, SaveSummary>> = {};
+  if (!storage) return out;
   try {
+    for (const id of SCENARIO_IDS) {
+      const s = deserialize(storage.getItem(saveKeyFor(id)));
+      if (s && s.scenarioId === id) out[id] = { scenarioId: id, year: s.year, phase: s.phase };
+    }
+    const legacy = deserialize(storage.getItem(SAVE_KEY));
+    if (legacy && !out[legacy.scenarioId]) {
+      out[legacy.scenarioId] = { scenarioId: legacy.scenarioId, year: legacy.year, phase: legacy.phase };
+    }
+  } catch {
+    /* ignore */
+  }
+  return out;
+}
+
+export function lastSavedSummary(storage: StorageLike | null | undefined): SaveSummary | null {
+  if (!storage) return null;
+  try {
+    const last = storage.getItem(LAST_SAVE_KEY);
+    if (last && isScenarioId(last)) {
+      const fromLast = loadScenarioFromStorage(storage, last);
+      if (fromLast) return { scenarioId: fromLast.scenarioId, year: fromLast.year, phase: fromLast.phase };
+    }
+    const legacy = deserialize(storage.getItem(SAVE_KEY));
+    if (legacy) return { scenarioId: legacy.scenarioId, year: legacy.year, phase: legacy.phase };
+    for (const id of SCENARIO_IDS) {
+      const s = deserialize(storage.getItem(saveKeyFor(id)));
+      if (s && s.scenarioId === id) return { scenarioId: id, year: s.year, phase: s.phase };
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+export function clearSave(storage: StorageLike, id?: ScenarioId): void {
+  try {
+    if (id) {
+      storage.removeItem(saveKeyFor(id));
+      const legacy = deserialize(storage.getItem(SAVE_KEY));
+      if (legacy?.scenarioId === id) storage.removeItem(SAVE_KEY);
+      const last = storage.getItem(LAST_SAVE_KEY);
+      if (last === id || legacy?.scenarioId === id) {
+        const remaining = listSavedSummaries(storage);
+        const nextId = SCENARIO_IDS.find((sid) => sid !== id && remaining[sid] !== undefined);
+        if (nextId) storage.setItem(LAST_SAVE_KEY, nextId);
+        else storage.removeItem(LAST_SAVE_KEY);
+      }
+      return;
+    }
     storage.removeItem(SAVE_KEY);
+    storage.removeItem(LAST_SAVE_KEY);
+    for (const sid of SCENARIO_IDS) storage.removeItem(saveKeyFor(sid));
   } catch {
     /* ignore */
   }
